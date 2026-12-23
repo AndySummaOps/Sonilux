@@ -1,5 +1,5 @@
 import type { Metadata } from "next"
-import { Phone, Mail, MapPin, Clock } from "lucide-react"
+import { Phone, Mail, MapPin, MessageCircle } from "lucide-react"
 import { Card, CardContent } from "@/components/ui/card"
 import { ContactForm } from "@/components/contact-form"
 import { contact } from "@/lib/contact"
@@ -13,15 +13,15 @@ export const metadata: Metadata = {
 
 const details = [
   { icon: Phone, label: "Telefoon", value: contact.phone, href: contact.phoneHref },
+  {
+    icon: MessageCircle,
+    label: "WhatsApp (digitale assistent, 24/7)",
+    value: contact.whatsapp,
+    href: contact.whatsappHref,
+  },
   { icon: Mail, label: "E-mail", value: contact.email, href: contact.emailHref },
   { icon: MapPin, label: "Adres", value: `${contact.street}, ${contact.city}` },
   { icon: MapPin, label: "Regio", value: "Actief in heel Limburg" },
-]
-
-const hours = [
-  { day: "Maandag t/m vrijdag", time: "09:00 – 18:00" },
-  { day: "Zaterdag", time: "10:00 – 16:00" },
-  { day: "Zondag", time: "Op afspraak" },
 ]
 
 export default function ContactPage() {
@@ -64,28 +64,6 @@ export default function ContactPage() {
                   </div>
                 </div>
               ))}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="mb-4 flex items-center gap-2.5">
-                <Clock className="size-5 text-accent" />
-                <h2 className="font-heading text-base font-semibold text-foreground">
-                  Openingstijden
-                </h2>
-              </div>
-              <ul className="flex flex-col gap-2.5 text-sm">
-                {hours.map((h) => (
-                  <li
-                    key={h.day}
-                    className="flex items-center justify-between border-b border-border/60 pb-2.5 last:border-0 last:pb-0"
-                  >
-                    <span className="text-muted-foreground">{h.day}</span>
-                    <span className="font-medium text-foreground">{h.time}</span>
-                  </li>
-                ))}
-              </ul>
             </CardContent>
           </Card>
 

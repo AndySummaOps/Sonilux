@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { MapPin, Phone, Mail } from "lucide-react"
+import { MapPin, Phone, Mail, MessageCircle } from "lucide-react"
 import { Logo } from "@/components/logo"
 import { contact } from "@/lib/contact"
 import { useCategories } from "@/lib/use-categories"
@@ -82,6 +82,17 @@ export function SiteFooter() {
               <Phone className="size-4 text-accent" />
               <a href={contact.phoneHref} className="transition-colors hover:text-foreground">
                 {contact.phone}
+              </a>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <MessageCircle className="size-4 text-accent" />
+              <a
+                href={contact.whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="transition-colors hover:text-foreground"
+              >
+                WhatsApp {contact.whatsapp}
               </a>
             </li>
             <li className="flex items-center gap-2.5">
