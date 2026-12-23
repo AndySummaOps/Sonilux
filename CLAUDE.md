@@ -15,7 +15,7 @@ Meta WhatsApp Cloud API → Supabase Edge Function → Google Gemini → antwoor
   - `_shared/whatsapp.ts` — versturen via de Meta Cloud API (tekst en templates).
   - `whatsapp-webhook` — oude Twilio + Claude Haiku-versie (legacy, niet meer gebruiken).
 - Tabellen (public): `customers`, `conversations` (status: open / wacht_op_klant / wacht_op_mens / gesloten), `messages`, `products`, `product_categories`, plus `quote_requests`, `quote_request_items`, `bookings`, `booking_items`, `contacts`.
-- Meta: app "Sonilux Klantassistent" (App ID 950777317433094), testnummer Phone Number ID 1301054419764137, WABA ID 1269375775272377. Testontvanger: Andy's nummer.
+- Meta: app "Sonilux Klantassistent" (App ID 950777317433094), botnummer 06 82 25 06 57: Phone Number ID 1383371128203047, WABA ID 1703741997766631. Testontvanger meldingen: Andy's nummer.
 - Secrets (alleen in Supabase, **nooit in code of git**): `GEMINI_API_KEY`, `GEMINI_MODEL`, `META_VERIFY_TOKEN`, `META_PHONE_NUMBER_ID`, `META_WHATSAPP_TOKEN`, `META_APP_SECRET`, `RIK_WHATSAPP_NUMBER` (ontvanger meldingen, voorlopig Andy's nummer), `RIK_TEMPLATE_AANVRAAG` / `RIK_TEMPLATE_OVERDRACHT` / `RIK_TEMPLATE_SAMENVATTING` (namen van de goedgekeurde templates; zonder deze gaat er platte tekst, die alleen binnen 24 uur aankomt), `RIK_TEMPLATE_LANGUAGE` (standaard `nl`).
 - Botnummer en Rik's nummer zijn **verschillend**: de bot praat met klanten op het botnummer, Rik krijgt meldingen op zijn eigen nummer. Berichten vanaf Rik's nummer negeren staat tijdens het testen uit (zie `index.ts`).
 - Tests: `deno test supabase/functions/whatsapp-webhook-meta/` (met `lib: deno.ns`; de root-tsconfig is voor Next.js).
