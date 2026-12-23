@@ -59,6 +59,14 @@ export function SiteFooter() {
               </Link>
             </li>
             <li>
+              <Link
+                href="/over-ons/algemene-voorwaarden"
+                className="transition-colors hover:text-foreground"
+              >
+                Algemene voorwaarden
+              </Link>
+            </li>
+            <li>
               <Link href="/privacy" className="transition-colors hover:text-foreground">
                 Privacyverklaring
               </Link>
