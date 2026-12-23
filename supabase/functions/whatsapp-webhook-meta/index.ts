@@ -8,8 +8,11 @@
 //
 // The bot decides nothing: it answers, suggests in-stock products and
 // collects a request. Only when the customer wants a human does it hand over:
-// the conversation becomes "wacht_op_mens" and the bot stays silent there. A
-// price question or technical error just alerts Rik; the bot keeps helping.
+// the conversation becomes "wacht_op_mens" and the bot stays silent there.
+//
+// Rik gets one message per confirmed request or handover. If the customer goes
+// quiet for 15 minutes before that, he gets a summary instead: pg_cron calls
+// this function with ?job=summaries (see the migration samenvatting_na_stilte).
 //
 // Required secrets (set via Supabase dashboard -> Edge Functions -> Secrets,
 // or `supabase secrets set NAME=value --project-ref fbcwvwukdeqowtcuzrgn`):
@@ -24,6 +27,7 @@
 //   RIK_WHATSAPP_NUMBER  number that gets the notifications, e.g. "+31612345678"
 //   RIK_TEMPLATE_AANVRAAG   optional, approved template name for a new request
 //   RIK_TEMPLATE_OVERDRACHT optional, approved template name for a handover
+//   RIK_TEMPLATE_SAMENVATTING optional, approved template name for a summary
 //                         (see notify.ts; without them plain text is sent)
 //   RIK_TEMPLATE_LANGUAGE   optional, defaults to "nl"
 // SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are injected automatically.
@@ -34,9 +38,9 @@
 // customers/conversations schema.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { buildSystemPrompt, type BotTurn, type HandoverReason, type Product } from "./prompt.ts";
+import { buildSystemPrompt, type BotState, type BotTurn, type HandoverReason, type Product } from "./prompt.ts";
 import { callGemini } from "./gemini.ts";
-import { formatProducts, type NotifyConfig, notifyAlert, notifyHandover, notifyRequest } from "./notify.ts";
+import { formatProducts, type NotifyConfig, notifyHandover, notifyRequest, notifySummary } from "./notify.ts";
 import { sendText } from "../_shared/whatsapp.ts";
 import {
   asksAboutPrice,
@@ -59,6 +63,8 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 const MAX_HISTORY_MESSAGES = 20;
+const SUMMARY_AFTER_MS = 15 * 60 * 1000;
+const SUMMARY_RETRY_MS = 5 * 60 * 1000;
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
@@ -68,6 +74,7 @@ const notifyConfig: NotifyConfig = {
   rikNumber: RIK_WHATSAPP_NUMBER,
   templateRequest: Deno.env.get("RIK_TEMPLATE_AANVRAAG") ?? "",
   templateHandover: Deno.env.get("RIK_TEMPLATE_OVERDRACHT") ?? "",
+  templateSummary: Deno.env.get("RIK_TEMPLATE_SAMENVATTING") ?? "",
   templateLanguage: Deno.env.get("RIK_TEMPLATE_LANGUAGE") ?? "nl",
 };
 
@@ -125,22 +132,17 @@ async function fetchSuggestableProducts(): Promise<Product[]> {
   return (data ?? []) as unknown as Product[];
 }
 
+const EMPTY_STATE: BotState = { summary: null, request: null, asked_price: false, confirmed: false };
+
 type ConversationContext = { conversationId: string; customerId: string; customerName: string; phone: string };
 
-async function onHandover(ctx: ConversationContext, reason: HandoverReason, lastMessage: string) {
+async function onHandover(ctx: ConversationContext, reason: HandoverReason, lastMessage: string, askedPrice: boolean) {
   console.log(`[whatsapp-webhook-meta] handover ${ctx.conversationId}: ${reason}`);
   await supabase
     .from("conversations")
     .update({ handover_reason: reason, handover_at: new Date().toISOString() })
     .eq("id", ctx.conversationId);
-  await notifyHandover(notifyConfig, ctx.customerName, ctx.phone, reason, lastMessage);
-}
-
-// Once per conversation (until Rik hands it back), so he isn't flooded.
-async function alertRik(ctx: ConversationContext, reason: HandoverReason, lastMessage: string) {
-  console.log(`[whatsapp-webhook-meta] alert ${ctx.conversationId}: ${reason}`);
-  await supabase.from("conversations").update({ handover_reason: reason }).eq("id", ctx.conversationId);
-  await notifyAlert(notifyConfig, ctx.customerName, ctx.phone, reason, lastMessage);
+  await notifyHandover(notifyConfig, ctx.customerName, ctx.phone, reason, lastMessage, askedPrice);
 }
 
 function isIsoDate(value: string | null): value is string {
@@ -154,7 +156,8 @@ function requestFingerprint(r: { event_date: string | null; guests: number | nul
 // The model keeps customer_confirmed true on later turns ("bedankt!"), so the
 // same request must not be saved or sent to Rik twice. A changed request
 // updates the still-unhandled one; once Rik has picked it up, a new one is made.
-async function onRequestConfirmed(ctx: ConversationContext, turn: BotTurn) {
+// Returns whether Rik was notified.
+async function onRequestConfirmed(ctx: ConversationContext, turn: BotTurn, askedPrice: boolean): Promise<boolean> {
   const request = turn.request;
   const productList = formatProducts(request.products);
   const row = {
@@ -179,7 +182,7 @@ async function onRequestConfirmed(ctx: ConversationContext, turn: BotTurn) {
     .limit(1)
     .maybeSingle();
 
-  if (latest && requestFingerprint(latest) === requestFingerprint(row)) return;
+  if (latest && requestFingerprint(latest) === requestFingerprint(row)) return false;
 
   let requestId: string;
   if (latest && latest.status === "nieuw") {
@@ -216,7 +219,60 @@ async function onRequestConfirmed(ctx: ConversationContext, turn: BotTurn) {
   }
 
   console.log(`[whatsapp-webhook-meta] request saved ${requestId} for ${ctx.conversationId}`);
-  await notifyRequest(notifyConfig, ctx.phone, request);
+  await notifyRequest(notifyConfig, ctx.phone, request, askedPrice);
+  return true;
+}
+
+// Sends the summaries that are due. The due time is first moved ahead instead
+// of cleared, so a crash or failed send is retried and nothing gets lost; a new
+// customer message changes it too, which then simply plans a new summary.
+async function sendDueSummaries() {
+  const { data: due, error } = await supabase
+    .from("conversations")
+    .select("id, whatsapp_number, status, handover_reason, summary_due_at, bot_state, customers(name)")
+    .lte("summary_due_at", new Date().toISOString())
+    .order("summary_due_at")
+    .limit(20);
+  if (error) throw error;
+
+  for (const c of due ?? []) {
+    // Rik closed it or took over himself: he already knows.
+    if (c.status === "gesloten" || (c.status === "wacht_op_mens" && !c.handover_reason)) {
+      await supabase.from("conversations").update({ summary_due_at: null }).eq("id", c.id).eq("summary_due_at", c.summary_due_at);
+      continue;
+    }
+
+    const retryAt = new Date(Date.now() + SUMMARY_RETRY_MS).toISOString();
+    const { data: claimed } = await supabase
+      .from("conversations")
+      .update({ summary_due_at: retryAt })
+      .eq("id", c.id)
+      .eq("summary_due_at", c.summary_due_at)
+      .select("id");
+    if (!claimed?.length) continue;
+
+    try {
+      const { data: last } = await supabase
+        .from("messages")
+        .select("content")
+        .eq("conversation_id", c.id)
+        .eq("direction", "inbound")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const state: BotState = { ...EMPTY_STATE, ...(c.bot_state ?? {}) };
+      const customer = c.customers as unknown as { name: string } | null;
+      await notifySummary(notifyConfig, customer?.name ?? c.whatsapp_number, c.whatsapp_number, state, last?.content ?? "-");
+      await supabase
+        .from("conversations")
+        .update({ summary_due_at: null, bot_state: { ...state, asked_price: false } })
+        .eq("id", c.id)
+        .eq("summary_due_at", retryAt);
+      console.log(`[whatsapp-webhook-meta] summary sent for ${c.id}`);
+    } catch (err) {
+      console.error(`[whatsapp-webhook-meta] summary failed for ${c.id}, will retry:`, err);
+    }
+  }
 }
 
 type InboundMessage = { id: string; phone: string; body: string; profileName?: string };
@@ -268,7 +324,7 @@ async function handleInboundMessage(msg: InboundMessage) {
 
   let { data: conversation } = await supabase
     .from("conversations")
-    .select("id, status, handover_reason")
+    .select("id, status, summary_due_at, bot_state")
     .eq("whatsapp_number", phone)
     .neq("status", "gesloten")
     .order("last_message_at", { ascending: false })
@@ -279,7 +335,7 @@ async function handleInboundMessage(msg: InboundMessage) {
     const { data: newConversation, error } = await supabase
       .from("conversations")
       .insert({ customer_id: customer.id, whatsapp_number: phone, status: "open" })
-      .select("id, status, handover_reason")
+      .select("id, status, summary_due_at, bot_state")
       .single();
     if (error) throw error;
     conversation = newConversation;
@@ -302,6 +358,11 @@ async function handleInboundMessage(msg: InboundMessage) {
     return;
   }
 
+  // Planned before anything can fail, so Rik always hears about this customer.
+  const previousDueAt: string | null = conversation.summary_due_at;
+  let summaryDueAt: string | null = new Date(Date.now() + SUMMARY_AFTER_MS).toISOString();
+  await supabase.from("conversations").update({ summary_due_at: summaryDueAt }).eq("id", conversation.id);
+
   const { data: history } = await supabase
     .from("messages")
     .select("direction, sender_type, content")
@@ -313,7 +374,6 @@ async function handleInboundMessage(msg: InboundMessage) {
   const isFirstReply = !orderedHistory.some((m) => m.direction === "outbound");
 
   let handover = asksForHuman(body);
-  let alertReason: HandoverReason | null = asksAboutPrice(body) ? "prijs_korting_garantie" : null;
   let turn: BotTurn | null = null;
   let reply = "";
 
@@ -329,7 +389,6 @@ async function handleInboundMessage(msg: InboundMessage) {
         history: orderedHistory,
       });
       const language = turn.language || guessLanguage(body);
-      if (turn.asks_price) alertReason = "prijs_korting_garantie";
 
       if (turn.handover) {
         handover = true;
@@ -347,7 +406,6 @@ async function handleInboundMessage(msg: InboundMessage) {
       // Never leave a customer without an answer; the bot stays on.
       console.error("[whatsapp-webhook-meta] Gemini failed:", err);
       turn = null;
-      alertReason ??= "weet_het_niet";
       reply = fixedMessage("error", guessLanguage(body));
     }
   }
@@ -362,10 +420,22 @@ async function handleInboundMessage(msg: InboundMessage) {
     whatsapp_message_id: messageId,
   });
 
+  const previous: BotState = { ...EMPTY_STATE, ...(conversation.bot_state ?? {}) };
+  const state: BotState = {
+    summary: turn?.summary || previous.summary,
+    request: turn?.request ?? previous.request,
+    asked_price: previous.asked_price || asksAboutPrice(body) || turn?.asks_price === true,
+    confirmed: turn ? turn.request_complete && turn.customer_confirmed : previous.confirmed,
+  };
+  // "Bedankt!" alone is no reason for another message to Rik.
+  if (turn?.closing_only) summaryDueAt = previousDueAt;
+
   await supabase
     .from("conversations")
     .update({
       last_message_at: new Date().toISOString(),
+      summary_due_at: summaryDueAt,
+      bot_state: state,
       ...(handover ? { status: "wacht_op_mens" } : {}),
     })
     .eq("id", conversation.id);
@@ -376,16 +446,19 @@ async function handleInboundMessage(msg: InboundMessage) {
     customerName: customer.name,
     phone,
   };
-  if (!handover && alertReason && !conversation.handover_reason) {
-    // A failed heads-up must not stop a confirmed request from being saved.
-    await alertRik(ctx, alertReason, body).catch((err) =>
-      console.error("[whatsapp-webhook-meta] alert failed:", err)
-    );
-  }
+  // If this message to Rik fails, the planned summary still goes out.
+  let notified = false;
   if (handover) {
-    await onHandover(ctx, "klant_wil_mens", body);
+    await onHandover(ctx, "klant_wil_mens", body, state.asked_price);
+    notified = true;
   } else if (turn?.request_complete && turn.customer_confirmed) {
-    await onRequestConfirmed(ctx, turn);
+    notified = await onRequestConfirmed(ctx, turn, state.asked_price);
+  }
+  if (notified) {
+    await supabase
+      .from("conversations")
+      .update({ summary_due_at: null, bot_state: { ...state, asked_price: false } })
+      .eq("id", conversation.id);
   }
 }
 
@@ -408,6 +481,18 @@ Deno.serve(async (req: Request) => {
     return new Response("Method not allowed", { status: 405 });
   }
 
+  // Called every minute by pg_cron. Open on purpose: it only sends what is due
+  // anyway, takes no input and reveals nothing.
+  if (url.searchParams.get("job") === "summaries") {
+    try {
+      await sendDueSummaries();
+      return new Response("OK", { status: 200 });
+    } catch (err) {
+      console.error("[whatsapp-webhook-meta] summaries job failed:", err);
+      return new Response("Error", { status: 500 });
+    }
+  }
+
   const rawBody = await req.text();
 
   const validSignature = await verifyMetaSignature(req, rawBody);
@@ -428,6 +513,14 @@ Deno.serve(async (req: Request) => {
   // or eventually disable the webhook.
   const value = payload?.entry?.[0]?.changes?.[0]?.value;
   const message = value?.messages?.[0];
+
+  // Meta reports undelivered messages here (e.g. to Rik outside the 24-hour
+  // window), not when sending. Log them, otherwise nobody would notice.
+  for (const status of value?.statuses ?? []) {
+    if (status.status === "failed") {
+      console.error("[whatsapp-webhook-meta] message not delivered:", JSON.stringify(status.errors ?? status));
+    }
+  }
 
   if (!message) {
     return new Response("OK (no message)", { status: 200 });

@@ -15,8 +15,8 @@ export const EVENT_TYPES = [
   "overig",
 ] as const;
 
-// Reasons stored in conversations.handover_reason. Only "klant_wil_mens" hands
-// the conversation over; the other two just alert Rik while the bot continues.
+// Reasons stored in conversations.handover_reason. The bot only uses
+// "klant_wil_mens"; the other two occur in older conversations.
 export const HANDOVER_REASONS = [
   "klant_wil_mens",
   "prijs_korting_garantie",
@@ -56,6 +56,16 @@ export type BotTurn = {
   request: RequestDraft;
   request_complete: boolean;
   customer_confirmed: boolean;
+  summary: string;
+  closing_only: boolean;
+};
+
+// Stored in conversations.bot_state, for the summary Rik gets.
+export type BotState = {
+  summary: string | null;
+  request: RequestDraft | null;
+  asked_price: boolean; // asked since the last message to Rik
+  confirmed: boolean;
 };
 
 // Gemini responseSchema (OpenAPI subset). Keeps the model's output machine-
@@ -100,9 +110,19 @@ export const RESPONSE_SCHEMA = {
     },
     request_complete: { type: "BOOLEAN", description: "true als alle zes velden bekend zijn." },
     customer_confirmed: { type: "BOOLEAN", description: "true als de klant de samenvatting heeft bevestigd." },
+    summary: {
+      type: "STRING",
+      description:
+        "Voor Rik, altijd in het Nederlands: het hele gesprek tot nu toe in 1 à 3 korte zinnen. Wat wil de klant, welke vragen staan nog open? Geen bedragen.",
+    },
+    closing_only: {
+      type: "BOOLEAN",
+      description:
+        "true alleen als het laatste klantbericht niets nieuws bevat en het gesprek afsluit, zoals 'bedankt', 'top' of 'fijne avond'. Een groet als start of een antwoord op jouw vraag is false.",
+    },
   },
-  required: ["language", "quantity_reasoning", "reply", "handover", "request", "asks_price", "request_complete", "customer_confirmed"],
-  propertyOrdering: ["language", "quantity_reasoning", "reply", "handover", "request", "asks_price", "request_complete", "customer_confirmed"],
+  required: ["language", "quantity_reasoning", "reply", "handover", "request", "asks_price", "request_complete", "customer_confirmed", "summary", "closing_only"],
+  propertyOrdering: ["language", "quantity_reasoning", "reply", "handover", "request", "asks_price", "request_complete", "customer_confirmed", "summary", "closing_only"],
 };
 
 // Same fields as the product page on the website.

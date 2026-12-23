@@ -16,7 +16,7 @@ export function asksForHuman(text: string): boolean {
 const ASKS_ABOUT_PRICE =
   /(€|\b(\w*prijs\w*|\w*prijzen|kost|\w*kosten|\w*tarief|\w*tarieven|korting\w*|garantie\w*|goedkoop\w*|duur|borg|waarborgsom|euro|budget|price\w*|pricing|costs?|discount\w*|warranty|cheap\w*|expensive|deposit|how\s+much\s+(is|are|does|do|would))\b|\bhoeveel\s+(is|zijn)\s+(een|de|het)\b|\bwat\s+(rekenen|vragen)\s+jullie\b)/i;
 
-// Only decides whether Rik gets a heads-up; the bot keeps talking.
+// Only decides whether this is mentioned in the next message to Rik.
 export function asksAboutPrice(text: string): boolean {
   return ASKS_ABOUT_PRICE.test(text);
 }

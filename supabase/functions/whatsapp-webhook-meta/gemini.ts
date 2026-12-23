@@ -82,5 +82,7 @@ export function parseBotTurn(text: string): BotTurn {
     },
     request_complete: raw.request_complete === true,
     customer_confirmed: raw.customer_confirmed === true,
+    summary: typeof raw.summary === "string" ? raw.summary.trim() : "",
+    closing_only: raw.closing_only === true,
   };
 }

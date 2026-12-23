@@ -1,4 +1,4 @@
-// WhatsApp notifications to Rik (new request / handover), sent from the bot
+// WhatsApp notifications to Rik (request / handover / summary), sent from the bot
 // number to Rik's own number.
 //
 // Rik usually hasn't messaged the bot number in the last 24 hours, so a
@@ -30,14 +30,26 @@
 //     Laatste bericht: {{4}}
 //
 //     De assistent reageert niet meer in dit gesprek. Antwoord via het admin-scherm.
+//
+//   sonilux_samenvatting
+//     Samenvatting van een gesprek met de WhatsApp-assistent. De klant reageert niet meer.
+//
+//     Klant: {{1}}
+//     Telefoon: {{2}}
+//     Aanvraag: {{3}}
+//     Samenvatting: {{4}}
+//     Laatste bericht: {{5}}
+//
+//     Bekijk het gesprek in het admin-scherm.
 
 import { type MetaConfig, sendTemplate, sendText } from "../_shared/whatsapp.ts";
-import type { HandoverReason, RequestDraft, RequestedProduct } from "./prompt.ts";
+import type { BotState, HandoverReason, RequestDraft, RequestedProduct } from "./prompt.ts";
 
 export type NotifyConfig = MetaConfig & {
   rikNumber: string;
   templateRequest: string;
   templateHandover: string;
+  templateSummary: string;
   templateLanguage: string;
 };
 
@@ -76,14 +88,29 @@ export function requestParams(phone: string, request: RequestDraft): string[] {
   ];
 }
 
+function shorten(text: string) {
+  return text.length > 300 ? `${text.slice(0, 297)}...` : text;
+}
+
+const PRICE_NOTE = "klant vroeg ook naar prijs, korting of garantie";
+
+// Mentioned once, at the end of the next message; never as a separate one.
+function withPriceNote(text: string, askedPrice: boolean) {
+  return askedPrice ? `${text}\n\nLet op: ${PRICE_NOTE}.` : text;
+}
+
+// Approved templates have fixed text, so there the note goes into a parameter.
+function withPriceParam(params: string[], index: number, askedPrice: boolean) {
+  return params.map((p, i) => (askedPrice && i === index ? `${p} (${PRICE_NOTE})` : p));
+}
+
 export function handoverParams(
   customerName: string,
   phone: string,
   reason: HandoverReason,
   lastMessage: string,
 ): string[] {
-  const shortMessage = lastMessage.length > 300 ? `${lastMessage.slice(0, 297)}...` : lastMessage;
-  return [customerName, phone, HANDOVER_REASON_LABELS[reason], shortMessage];
+  return [customerName, phone, HANDOVER_REASON_LABELS[reason], shorten(lastMessage)];
 }
 
 export function requestText(params: string[]) {
@@ -117,19 +144,43 @@ export function handoverText(params: string[]) {
   ].join("\n");
 }
 
-// Same fields as a handover, but the bot keeps talking.
-export function alertText(params: string[]) {
-  const [name, phone, reason, lastMessage] = params;
+export function summaryParams(customerName: string, phone: string, state: BotState, lastMessage: string): string[] {
+  const r = state.request;
+  const known = r
+    ? [
+      r.event_type,
+      r.event_date && formatDate(r.event_date),
+      r.location,
+      r.guests && `${r.guests} gasten`,
+      formatProducts(r.products),
+    ].filter(Boolean).join(", ")
+    : "";
   return [
-    "*Ter info: vraag via de WhatsApp-assistent*",
-    "",
-    `Klant: ${name}`,
-    `Telefoon: ${phone}`,
-    `Reden: ${reason}`,
-    `Laatste bericht: ${lastMessage}`,
-    "",
-    "De assistent helpt de klant gewoon verder. Meepraten kan via het admin-scherm.",
-  ].join("\n");
+    r?.name ?? customerName,
+    phone,
+    `${known || "nog geen gegevens"}${known && !state.confirmed ? " (nog niet bevestigd door de klant)" : ""}`,
+    shorten(state.summary || "-"),
+    shorten(lastMessage),
+  ];
+}
+
+export function summaryText(params: string[], askedPrice: boolean) {
+  const [name, phone, request, summary, lastMessage] = params;
+  return withPriceNote(
+    [
+      "*Samenvatting van een WhatsApp-gesprek*",
+      "De klant reageert niet meer.",
+      "",
+      `Klant: ${name}`,
+      `Telefoon: ${phone}`,
+      `Aanvraag: ${request}`,
+      `Samenvatting: ${summary}`,
+      `Laatste bericht: ${lastMessage}`,
+      "",
+      "Bekijk het gesprek in het admin-scherm.",
+    ].join("\n"),
+    askedPrice,
+  );
 }
 
 async function notify(cfg: NotifyConfig, templateName: string, params: string[], text: string) {
@@ -144,9 +195,14 @@ async function notify(cfg: NotifyConfig, templateName: string, params: string[],
   }
 }
 
-export function notifyRequest(cfg: NotifyConfig, phone: string, request: RequestDraft) {
+export function notifyRequest(cfg: NotifyConfig, phone: string, request: RequestDraft, askedPrice: boolean) {
   const params = requestParams(phone, request);
-  return notify(cfg, cfg.templateRequest, params, requestText(params));
+  return notify(
+    cfg,
+    cfg.templateRequest,
+    withPriceParam(params, 6, askedPrice),
+    withPriceNote(requestText(params), askedPrice),
+  );
 }
 
 export function notifyHandover(
@@ -155,23 +211,29 @@ export function notifyHandover(
   phone: string,
   reason: HandoverReason,
   lastMessage: string,
+  askedPrice: boolean,
 ) {
   const params = handoverParams(customerName, phone, reason, lastMessage);
-  return notify(cfg, cfg.templateHandover, params, handoverText(params));
+  return notify(
+    cfg,
+    cfg.templateHandover,
+    withPriceParam(params, 2, askedPrice),
+    withPriceNote(handoverText(params), askedPrice),
+  );
 }
 
-// Heads-up without a handover. There is no separate template for this, so with
-// templates on it uses the handover one and says in the reason that the bot
-// continues.
-export function notifyAlert(
+export function notifySummary(
   cfg: NotifyConfig,
   customerName: string,
   phone: string,
-  reason: HandoverReason,
+  state: BotState,
   lastMessage: string,
 ) {
-  const params = handoverParams(customerName, phone, reason, lastMessage);
-  const templateParams = [...params];
-  templateParams[2] = `${params[2]} (ter info, de assistent helpt de klant verder)`;
-  return notify(cfg, cfg.templateHandover, templateParams, alertText(params));
+  const params = summaryParams(customerName, phone, state, lastMessage);
+  return notify(
+    cfg,
+    cfg.templateSummary,
+    withPriceParam(params, 3, state.asked_price),
+    summaryText(params, state.asked_price),
+  );
 }

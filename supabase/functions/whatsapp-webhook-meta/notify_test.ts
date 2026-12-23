@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
-import { alertText, handoverParams, handoverText, requestParams, requestText } from "./notify.ts";
+import { handoverParams, handoverText, requestParams, requestText, summaryParams, summaryText } from "./notify.ts";
 import { templateParam } from "../_shared/whatsapp.ts";
 
 Deno.test("aanvraag: alle velden in de melding", () => {
@@ -34,10 +34,28 @@ Deno.test("overdracht: reden leesbaar en lang bericht ingekort", () => {
   assertEquals(params[2], "vraag over prijs, korting of garantie");
   assertEquals(params[3].length, 300);
   assertStringIncludes(handoverText(params), "Klant: Piet");
-  assertStringIncludes(alertText(params), "helpt de klant gewoon verder");
 });
 
 Deno.test("templateparameter: geen enters, tabs of lege waarde", () => {
   assertEquals(templateParam("Hoi\n\nwat\tkost    dit?"), "Hoi wat kost dit?");
   assertEquals(templateParam("   "), "-");
+});
+
+Deno.test("samenvatting: onbevestigd, met prijsvraag precies één keer", () => {
+  const state = {
+    summary: "Klant zoekt statafels voor een bruiloft.",
+    request: { name: "Sanne", event_date: "2026-12-12", location: null, guests: 10, event_type: "bruiloft", products: [{ name: "Statafel Rond", quantity: 3 }] },
+    asked_price: true,
+    confirmed: false,
+  };
+  const params = summaryParams("Profielnaam", "+31612345678", state, "Wat kost dat?");
+  assertEquals(params[0], "Sanne");
+  assertEquals(params[2], "bruiloft, zaterdag 12 december 2026, 10 gasten, 3x Statafel Rond (nog niet bevestigd door de klant)");
+  assertEquals(summaryText(params, true).split("vroeg ook naar prijs").length, 2);
+  assertEquals(summaryText(params, false).includes("vroeg ook naar prijs"), false);
+});
+
+Deno.test("samenvatting: ook zonder gegevens bruikbaar", () => {
+  const params = summaryParams("Piet", "+31612345678", { summary: null, request: null, asked_price: false, confirmed: false }, "Hallo");
+  assertEquals(params, ["Piet", "+31612345678", "nog geen gegevens", "-", "Hallo"]);
 });
