@@ -7,8 +7,9 @@
 // through the Meta Cloud API -> log both messages.
 //
 // The bot decides nothing: it answers, suggests in-stock products and
-// collects a request. Handover sets the conversation to "wacht_op_mens", after
-// which the bot stays silent in that conversation.
+// collects a request. Only when the customer wants a human does it hand over:
+// the conversation becomes "wacht_op_mens" and the bot stays silent there. A
+// price question or technical error just alerts Rik; the bot keeps helping.
 //
 // Required secrets (set via Supabase dashboard -> Edge Functions -> Secrets,
 // or `supabase secrets set NAME=value --project-ref fbcwvwukdeqowtcuzrgn`):
@@ -35,13 +36,15 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { buildSystemPrompt, type BotTurn, type HandoverReason, type Product } from "./prompt.ts";
 import { callGemini } from "./gemini.ts";
-import { type NotifyConfig, notifyHandover, notifyRequest } from "./notify.ts";
+import { formatProducts, type NotifyConfig, notifyAlert, notifyHandover, notifyRequest } from "./notify.ts";
 import { sendText } from "../_shared/whatsapp.ts";
 import {
-  detectInboundHandover,
+  asksAboutPrice,
+  asksForHuman,
   detectOutboundViolation,
   ensureIntro,
-  HANDOVER_MESSAGES,
+  fixedMessage,
+  guessLanguage,
   toWhatsappFormatting,
 } from "./guards.ts";
 
@@ -110,7 +113,7 @@ async function verifyMetaSignature(req: Request, rawBody: string): Promise<boole
 async function fetchSuggestableProducts(): Promise<Product[]> {
   const { data, error } = await supabase
     .from("products")
-    .select("name, short_description, description, event_types, min_guests, max_guests, product_categories(name)")
+    .select("name, short_description, description, dimensions, specifications, event_types, min_guests, max_guests, product_categories(name)")
     .eq("is_active", true)
     .eq("in_stock", true)
     .order("name");
@@ -124,13 +127,20 @@ async function fetchSuggestableProducts(): Promise<Product[]> {
 
 type ConversationContext = { conversationId: string; customerId: string; customerName: string; phone: string };
 
-async function onHandover(ctx: ConversationContext, reason: HandoverReason, detail: string, lastMessage: string) {
-  console.log(`[whatsapp-webhook-meta] handover ${ctx.conversationId}: ${reason} (${detail})`);
+async function onHandover(ctx: ConversationContext, reason: HandoverReason, lastMessage: string) {
+  console.log(`[whatsapp-webhook-meta] handover ${ctx.conversationId}: ${reason}`);
   await supabase
     .from("conversations")
     .update({ handover_reason: reason, handover_at: new Date().toISOString() })
     .eq("id", ctx.conversationId);
   await notifyHandover(notifyConfig, ctx.customerName, ctx.phone, reason, lastMessage);
+}
+
+// Once per conversation (until Rik hands it back), so he isn't flooded.
+async function alertRik(ctx: ConversationContext, reason: HandoverReason, lastMessage: string) {
+  console.log(`[whatsapp-webhook-meta] alert ${ctx.conversationId}: ${reason}`);
+  await supabase.from("conversations").update({ handover_reason: reason }).eq("id", ctx.conversationId);
+  await notifyAlert(notifyConfig, ctx.customerName, ctx.phone, reason, lastMessage);
 }
 
 function isIsoDate(value: string | null): value is string {
@@ -146,7 +156,7 @@ function requestFingerprint(r: { event_date: string | null; guests: number | nul
 // updates the still-unhandled one; once Rik has picked it up, a new one is made.
 async function onRequestConfirmed(ctx: ConversationContext, turn: BotTurn) {
   const request = turn.request;
-  const productList = request.products.join(", ");
+  const productList = formatProducts(request.products);
   const row = {
     customer_id: ctx.customerId,
     conversation_id: ctx.conversationId,
@@ -188,11 +198,15 @@ async function onRequestConfirmed(ctx: ConversationContext, turn: BotTurn) {
   }
 
   if (request.products.length) {
-    const { data: products } = await supabase.from("products").select("id, name").in("name", request.products);
+    const { data: products } = await supabase.from("products").select("id, name").in("name", request.products.map((p) => p.name));
     if (products?.length) {
       await supabase
         .from("quote_request_items")
-        .insert(products.map((p) => ({ quote_request_id: requestId, product_id: p.id, quantity: 1 })));
+        .insert(products.map((p) => ({
+          quote_request_id: requestId,
+          product_id: p.id,
+          quantity: request.products.find((r) => r.name === p.name)?.quantity ?? 1,
+        })));
     }
   }
 
@@ -210,11 +224,13 @@ type InboundMessage = { id: string; phone: string; body: string; profileName?: s
 async function handleInboundMessage(msg: InboundMessage) {
   const { phone, body, profileName } = msg;
 
-  // Rik's own number gets the notifications; never treat him as a customer.
-  if (RIK_WHATSAPP_NUMBER && phone === RIK_WHATSAPP_NUMBER) {
-    console.log("[whatsapp-webhook-meta] message from Rik's number, ignored");
-    return;
-  }
+  // Tijdelijk uitgeschakeld: tijdens het testen gebruikt Andy hetzelfde
+  // nummer om als klant te chatten én de meldingen te ontvangen. Zet dit
+  // terug aan zodra RIK_WHATSAPP_NUMBER echt Rik's eigen nummer is.
+  // if (RIK_WHATSAPP_NUMBER && phone === RIK_WHATSAPP_NUMBER) {
+  //   console.log("[whatsapp-webhook-meta] message from Rik's number, ignored");
+  //   return;
+  // }
 
   // Meta retries webhooks it considers failed; never answer the same message twice.
   const { data: duplicate } = await supabase
@@ -252,7 +268,7 @@ async function handleInboundMessage(msg: InboundMessage) {
 
   let { data: conversation } = await supabase
     .from("conversations")
-    .select("id, status")
+    .select("id, status, handover_reason")
     .eq("whatsapp_number", phone)
     .neq("status", "gesloten")
     .order("last_message_at", { ascending: false })
@@ -263,7 +279,7 @@ async function handleInboundMessage(msg: InboundMessage) {
     const { data: newConversation, error } = await supabase
       .from("conversations")
       .insert({ customer_id: customer.id, whatsapp_number: phone, status: "open" })
-      .select("id, status")
+      .select("id, status, handover_reason")
       .single();
     if (error) throw error;
     conversation = newConversation;
@@ -296,11 +312,14 @@ async function handleInboundMessage(msg: InboundMessage) {
   const orderedHistory = (history ?? []).reverse();
   const isFirstReply = !orderedHistory.some((m) => m.direction === "outbound");
 
-  let handoverReason: HandoverReason | null = detectInboundHandover(body);
-  let handoverDetail = "trefwoord in klantbericht";
+  let handover = asksForHuman(body);
+  let alertReason: HandoverReason | null = asksAboutPrice(body) ? "prijs_korting_garantie" : null;
   let turn: BotTurn | null = null;
+  let reply = "";
 
-  if (!handoverReason) {
+  if (handover) {
+    reply = fixedMessage("handover", guessLanguage(body));
+  } else {
     try {
       const products = await fetchSuggestableProducts();
       turn = await callGemini({
@@ -309,30 +328,29 @@ async function handleInboundMessage(msg: InboundMessage) {
         systemPrompt: buildSystemPrompt(products, todayInAmsterdam()),
         history: orderedHistory,
       });
+      const language = turn.language || guessLanguage(body);
+      if (turn.asks_price) alertReason = "prijs_korting_garantie";
+
       if (turn.handover) {
-        handoverReason = turn.handover_reason ?? "weet_het_niet";
-        handoverDetail = "besloten door model";
+        handover = true;
+        reply = fixedMessage("handover", language);
       } else if (!turn.reply) {
-        handoverReason = "weet_het_niet";
-        handoverDetail = "leeg antwoord van model";
+        throw new Error("empty reply from model");
       } else {
         const violation = detectOutboundViolation(turn.reply);
-        if (violation) {
-          handoverReason = violation;
-          handoverDetail = `geblokkeerd antwoord: ${turn.reply}`;
-        }
+        if (violation) console.warn(`[whatsapp-webhook-meta] blocked reply (${violation}): ${turn.reply}`);
+        reply = violation
+          ? fixedMessage(violation, language)
+          : ensureIntro(toWhatsappFormatting(turn.reply), isFirstReply, language);
       }
     } catch (err) {
-      // Never leave a customer without an answer: hand over to Rik instead.
+      // Never leave a customer without an answer; the bot stays on.
       console.error("[whatsapp-webhook-meta] Gemini failed:", err);
-      handoverReason = "weet_het_niet";
-      handoverDetail = `technische fout: ${err instanceof Error ? err.message : String(err)}`;
+      turn = null;
+      alertReason ??= "weet_het_niet";
+      reply = fixedMessage("error", guessLanguage(body));
     }
   }
-
-  const reply = handoverReason
-    ? HANDOVER_MESSAGES[handoverReason]
-    : ensureIntro(toWhatsappFormatting(turn!.reply), isFirstReply);
 
   const messageId = await sendText(meta, phone, reply);
 
@@ -348,7 +366,7 @@ async function handleInboundMessage(msg: InboundMessage) {
     .from("conversations")
     .update({
       last_message_at: new Date().toISOString(),
-      ...(handoverReason ? { status: "wacht_op_mens" } : {}),
+      ...(handover ? { status: "wacht_op_mens" } : {}),
     })
     .eq("id", conversation.id);
 
@@ -358,8 +376,14 @@ async function handleInboundMessage(msg: InboundMessage) {
     customerName: customer.name,
     phone,
   };
-  if (handoverReason) {
-    await onHandover(ctx, handoverReason, handoverDetail, body);
+  if (!handover && alertReason && !conversation.handover_reason) {
+    // A failed heads-up must not stop a confirmed request from being saved.
+    await alertRik(ctx, alertReason, body).catch((err) =>
+      console.error("[whatsapp-webhook-meta] alert failed:", err)
+    );
+  }
+  if (handover) {
+    await onHandover(ctx, "klant_wil_mens", body);
   } else if (turn?.request_complete && turn.customer_confirmed) {
     await onRequestConfirmed(ctx, turn);
   }

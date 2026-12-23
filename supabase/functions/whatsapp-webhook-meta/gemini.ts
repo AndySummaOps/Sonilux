@@ -1,6 +1,6 @@
 // Gemini call with structured (JSON) output and retries on transient errors.
 
-import { type BotTurn, HANDOVER_REASONS, RESPONSE_SCHEMA } from "./prompt.ts";
+import { type BotTurn, type RequestedProduct, RESPONSE_SCHEMA } from "./prompt.ts";
 
 export type HistoryMessage = { direction: string; content: string | null };
 
@@ -22,10 +22,7 @@ export async function callGemini(
     contents,
     generationConfig: {
       temperature: 0.4,
-      maxOutputTokens: 1024,
-      // Gemini 2.5 counts "thinking" tokens against maxOutputTokens, which
-      // cut replies off mid-sentence. Short WhatsApp replies don't need it.
-      thinkingConfig: { thinkingBudget: 0 },
+      maxOutputTokens: 2048,
       responseMimeType: "application/json",
       responseSchema: RESPONSE_SCHEMA,
     },
@@ -34,7 +31,14 @@ export async function callGemini(
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${opts.model}:generateContent?key=${opts.apiKey}`,
-      { method: "POST", headers: { "content-type": "application/json" }, body },
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        // A hanging Gemini call would otherwise block this request forever,
+        // leaving the customer without even the fallback message.
+        signal: AbortSignal.timeout(50_000),
+      },
     );
 
     if (res.ok) {
@@ -53,21 +57,28 @@ export async function callGemini(
   }
 }
 
+function parseProducts(raw: unknown): RequestedProduct[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((p) => typeof p?.name === "string" && p.name)
+    .map((p) => ({ name: p.name, quantity: Number.isInteger(p.quantity) && p.quantity > 0 ? p.quantity : null }));
+}
+
 export function parseBotTurn(text: string): BotTurn {
   const raw = JSON.parse(text);
   const request = raw.request ?? {};
-  const reason = HANDOVER_REASONS.includes(raw.handover_reason) ? raw.handover_reason : null;
   return {
+    language: typeof raw.language === "string" ? raw.language.trim().toLowerCase().slice(0, 2) : "",
+    asks_price: raw.asks_price === true,
     reply: typeof raw.reply === "string" ? raw.reply.trim() : "",
     handover: raw.handover === true,
-    handover_reason: reason,
     request: {
       name: request.name ?? null,
       event_date: request.event_date ?? null,
       location: request.location ?? null,
       guests: Number.isInteger(request.guests) ? request.guests : null,
       event_type: request.event_type ?? null,
-      products: Array.isArray(request.products) ? request.products.filter((p: unknown) => typeof p === "string") : [],
+      products: parseProducts(request.products),
     },
     request_complete: raw.request_complete === true,
     customer_confirmed: raw.customer_confirmed === true,

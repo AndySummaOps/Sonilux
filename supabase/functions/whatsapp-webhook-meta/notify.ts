@@ -32,7 +32,7 @@
 //     De assistent reageert niet meer in dit gesprek. Antwoord via het admin-scherm.
 
 import { type MetaConfig, sendTemplate, sendText } from "../_shared/whatsapp.ts";
-import type { HandoverReason, RequestDraft } from "./prompt.ts";
+import type { HandoverReason, RequestDraft, RequestedProduct } from "./prompt.ts";
 
 export type NotifyConfig = MetaConfig & {
   rikNumber: string;
@@ -60,6 +60,10 @@ function formatDate(isoDate: string | null) {
   }).format(date);
 }
 
+export function formatProducts(products: RequestedProduct[]): string {
+  return products.map((p) => (p.quantity ? `${p.quantity}x ${p.name}` : p.name)).join(", ");
+}
+
 export function requestParams(phone: string, request: RequestDraft): string[] {
   return [
     request.name ?? "-",
@@ -68,7 +72,7 @@ export function requestParams(phone: string, request: RequestDraft): string[] {
     request.location ?? "-",
     request.guests ? String(request.guests) : "-",
     request.event_type ?? "-",
-    request.products.length ? request.products.join(", ") : "-",
+    formatProducts(request.products) || "-",
   ];
 }
 
@@ -113,6 +117,21 @@ export function handoverText(params: string[]) {
   ].join("\n");
 }
 
+// Same fields as a handover, but the bot keeps talking.
+export function alertText(params: string[]) {
+  const [name, phone, reason, lastMessage] = params;
+  return [
+    "*Ter info: vraag via de WhatsApp-assistent*",
+    "",
+    `Klant: ${name}`,
+    `Telefoon: ${phone}`,
+    `Reden: ${reason}`,
+    `Laatste bericht: ${lastMessage}`,
+    "",
+    "De assistent helpt de klant gewoon verder. Meepraten kan via het admin-scherm.",
+  ].join("\n");
+}
+
 async function notify(cfg: NotifyConfig, templateName: string, params: string[], text: string) {
   if (!cfg.rikNumber) {
     console.warn("[notify] RIK_WHATSAPP_NUMBER not set, notification skipped");
@@ -139,4 +158,20 @@ export function notifyHandover(
 ) {
   const params = handoverParams(customerName, phone, reason, lastMessage);
   return notify(cfg, cfg.templateHandover, params, handoverText(params));
+}
+
+// Heads-up without a handover. There is no separate template for this, so with
+// templates on it uses the handover one and says in the reason that the bot
+// continues.
+export function notifyAlert(
+  cfg: NotifyConfig,
+  customerName: string,
+  phone: string,
+  reason: HandoverReason,
+  lastMessage: string,
+) {
+  const params = handoverParams(customerName, phone, reason, lastMessage);
+  const templateParams = [...params];
+  templateParams[2] = `${params[2]} (ter info, de assistent helpt de klant verder)`;
+  return notify(cfg, cfg.templateHandover, templateParams, alertText(params));
 }

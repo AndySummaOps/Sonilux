@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from "jsr:@std/assert@1";
-import { handoverParams, handoverText, requestParams, requestText } from "./notify.ts";
+import { alertText, handoverParams, handoverText, requestParams, requestText } from "./notify.ts";
 import { templateParam } from "../_shared/whatsapp.ts";
 
 Deno.test("aanvraag: alle velden in de melding", () => {
@@ -9,11 +9,11 @@ Deno.test("aanvraag: alle velden in de melding", () => {
     location: "Venlo",
     guests: 80,
     event_type: "bruiloft",
-    products: ["LED Kubus", "Statafel Rond"],
+    products: [{ name: "LED Kubus", quantity: null }, { name: "Statafel Rond", quantity: 3 }],
   });
   assertEquals(params[0], "Sanne de Vries");
   assertEquals(params[2], "zaterdag 12 december 2026");
-  assertEquals(params[6], "LED Kubus, Statafel Rond");
+  assertEquals(params[6], "LED Kubus, 3x Statafel Rond");
   assertStringIncludes(requestText(params), "Gasten: 80");
 });
 
@@ -34,6 +34,7 @@ Deno.test("overdracht: reden leesbaar en lang bericht ingekort", () => {
   assertEquals(params[2], "vraag over prijs, korting of garantie");
   assertEquals(params[3].length, 300);
   assertStringIncludes(handoverText(params), "Klant: Piet");
+  assertStringIncludes(alertText(params), "helpt de klant gewoon verder");
 });
 
 Deno.test("templateparameter: geen enters, tabs of lege waarde", () => {
