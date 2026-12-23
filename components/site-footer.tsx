@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { MapPin, Phone, Mail } from "lucide-react"
 import { Logo } from "@/components/logo"
+import { contact } from "@/lib/contact"
 import { useCategories } from "@/lib/use-categories"
 
 export function SiteFooter() {
@@ -79,15 +80,21 @@ export function SiteFooter() {
           <ul className="flex flex-col gap-3 text-sm text-muted-foreground">
             <li className="flex items-center gap-2.5">
               <Phone className="size-4 text-accent" />
-              <span>+31 (0)6 00 00 00 00</span>
+              <a href={contact.phoneHref} className="transition-colors hover:text-foreground">
+                {contact.phone}
+              </a>
             </li>
             <li className="flex items-center gap-2.5">
               <Mail className="size-4 text-accent" />
-              <span>info@sonilux.nl</span>
+              <a href={contact.emailHref} className="transition-colors hover:text-foreground">
+                {contact.email}
+              </a>
             </li>
             <li className="flex items-center gap-2.5">
               <MapPin className="size-4 text-accent" />
-              <span>Regio Limburg</span>
+              <span>
+                {contact.street}, {contact.city}
+              </span>
             </li>
           </ul>
         </div>
@@ -96,7 +103,9 @@ export function SiteFooter() {
       <div className="border-t border-border/60">
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-2 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
           <p>&copy; {new Date().getFullYear()} Sonilux. Alle rechten voorbehouden.</p>
-          <p>Materiaalverhuur voor feesten &amp; evenementen in Limburg.</p>
+          <p>
+            KvK {contact.kvk} &middot; Btw {contact.btw}
+          </p>
         </div>
       </div>
     </footer>

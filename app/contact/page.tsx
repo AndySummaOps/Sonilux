@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import { Phone, Mail, MapPin, Clock } from "lucide-react"
 import { Card, CardContent } from "@/components/ui/card"
 import { ContactForm } from "@/components/contact-form"
+import { contact } from "@/lib/contact"
 import { QuoteCtaButton } from "@/components/quote-cta-button"
 
 export const metadata: Metadata = {
@@ -11,8 +12,9 @@ export const metadata: Metadata = {
 }
 
 const details = [
-  { icon: Phone, label: "Telefoon", value: "+31 (0)6 00 00 00 00" },
-  { icon: Mail, label: "E-mail", value: "info@sonilux.nl" },
+  { icon: Phone, label: "Telefoon", value: contact.phone, href: contact.phoneHref },
+  { icon: Mail, label: "E-mail", value: contact.email, href: contact.emailHref },
+  { icon: MapPin, label: "Adres", value: `${contact.street}, ${contact.city}` },
   { icon: MapPin, label: "Regio", value: "Actief in heel Limburg" },
 ]
 
@@ -49,7 +51,16 @@ export default function ContactPage() {
                   </div>
                   <div>
                     <p className="text-sm text-muted-foreground">{d.label}</p>
-                    <p className="font-medium text-foreground">{d.value}</p>
+                    {d.href ? (
+                      <a
+                        href={d.href}
+                        className="font-medium text-foreground transition-colors hover:text-accent"
+                      >
+                        {d.value}
+                      </a>
+                    ) : (
+                      <p className="font-medium text-foreground">{d.value}</p>
+                    )}
                   </div>
                 </div>
               ))}

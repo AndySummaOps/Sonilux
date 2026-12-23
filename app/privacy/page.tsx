@@ -10,7 +10,7 @@ const sections = [
   {
     title: "Wie zijn wij",
     body: [
-      "Sonilux is een Limburgs familiebedrijf dat LED- en eventmaterialen verhuurt. Wij zijn verantwoordelijk voor de verwerking van de persoonsgegevens die op deze pagina worden beschreven. Je bereikt ons via info@sonilux.nl.",
+      "Sonilux is een Limburgs familiebedrijf dat LED- en eventmaterialen verhuurt. Wij zijn verantwoordelijk voor de verwerking van de persoonsgegevens die op deze pagina worden beschreven. Je bereikt ons via sonilux@icloud.com.",
     ],
   },
   {
@@ -48,7 +48,7 @@ const sections = [
   {
     title: "Jouw rechten",
     body: [
-      "Je mag altijd vragen welke gegevens we van je hebben, ze laten aanpassen of laten verwijderen. Stuur daarvoor een e-mail naar info@sonilux.nl. Ben je het niet eens met hoe we met je gegevens omgaan, dan kun je een klacht indienen bij de Autoriteit Persoonsgegevens.",
+      "Je mag altijd vragen welke gegevens we van je hebben, ze laten aanpassen of laten verwijderen. Stuur daarvoor een e-mail naar sonilux@icloud.com. Ben je het niet eens met hoe we met je gegevens omgaan, dan kun je een klacht indienen bij de Autoriteit Persoonsgegevens.",
     ],
   },
 ]
